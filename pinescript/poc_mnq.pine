@@ -32,7 +32,7 @@ grpV = "Estilo"
 colCur     = input.color(color.new(color.yellow, 0), "Color POC actual", group = grpV)
 colPrev    = input.color(color.new(color.orange, 0), "Color POC anterior", group = grpV)
 pocWidth   = input.int(2, "Grosor de línea", minval = 1, maxval = 5, group = grpV)
-showLabels = input.bool(true, "Mostrar etiquetas con precio", group = grpV)
+showLabels = input.bool(true, "Mostrar etiqueta \"POC\"", group = grpV)
 
 // --------------------------------------------------------------- Sesión -----
 TZ      = "America/New_York"
@@ -66,7 +66,7 @@ var array<label> histLabels = array.new<label>()
 if sessEnd and not isRight and not na(poc)
     histLines.push(line.new(startT, poc, time, poc, xloc.bar_time, color = colPrev, width = pocWidth))
     if showLabels
-        histLabels.push(label.new(time, poc, "POC " + str.tostring(poc, format.mintick), xloc.bar_time,
+        histLabels.push(label.new(time, poc, "POC", xloc.bar_time,
              color = color(na), textcolor = colPrev, style = label.style_label_left, size = size.small))
     while histLines.size() > maxDays
         histLines.shift().delete()
@@ -116,7 +116,7 @@ var line  prevL  = na
 var label curLb  = na
 var label prevLb = na
 
-drawPoc(line ln, label lb, int x1, float price, color col, string txt, line.style_enum st) =>
+drawPoc(line ln, label lb, int x1, float price, color col, string txt, string st) =>
     x2 = bar_index + rightGap
     line  l = ln
     label t = lb
