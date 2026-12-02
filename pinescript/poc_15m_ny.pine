@@ -1,0 +1,128 @@
+//@version=6
+// ============================================================================
+//  POC de los primeros 15 minutos de la sesión de NY (MNQ / NQ)
+//  - Arma un perfil de volumen de 9:30 a 9:45 AM (hora de Nueva York)
+//    y marca el Point of Control (el precio con más volumen).
+//  - Usa velas internas de 1 minuto para repartir el volumen por precio,
+//    así que funciona en gráficos de 1m, 5m, 15m o mayores.
+//  - La línea se actualiza en vivo durante los 15 minutos y después queda
+//    fija hasta la hora de corte (por defecto 4:00 PM ET).
+// ============================================================================
+indicator("POC primeros 15 min NY", shorttitle = "POC 15m NY", overlay = true,
+     max_lines_count = 500, max_labels_count = 500)
+
+// ---------------------------------------------------------------- Inputs ----
+grpS = "Sesión"
+startHour = input.int(9, "Inicio (hora NY)", minval = 0, maxval = 23, group = grpS)
+startMin  = input.int(30, "Inicio (minuto)", minval = 0, maxval = 59, group = grpS)
+durMin    = input.int(15, "Duración (minutos)", minval = 1, maxval = 240, group = grpS)
+endHour   = input.int(16, "Extender línea hasta (hora NY)", minval = 0, maxval = 23, group = grpS)
+endMinute = input.int(0, "Extender línea hasta (minuto)", minval = 0, maxval = 59, group = grpS)
+maxDays   = input.int(5, "Días a mostrar", minval = 1, maxval = 100, group = grpS)
+
+grpP = "Perfil de volumen"
+ltfIn     = input.timeframe("1", "Resolución de las velas internas", group = grpP,
+     tooltip = "Velas más chicas = POC más preciso. 1 minuto funciona en cualquier plan.")
+rowTicks  = input.int(4, "Tamaño de cada nivel (ticks)", minval = 1, maxval = 100, group = grpP,
+     tooltip = "En MNQ 1 tick = 0.25 puntos. 4 ticks = niveles de 1 punto.")
+
+grpV = "Estilo"
+colPOC     = input.color(color.new(#FFD600, 0), "Color POC", group = grpV)
+pocWidth   = input.int(2, "Grosor de línea", minval = 1, maxval = 5, group = grpV)
+styleIn    = input.string("Sólida", "Estilo de línea", options = ["Sólida", "Discontinua", "Punteada"], group = grpV)
+showLabels = input.bool(true, "Mostrar etiqueta con precio", group = grpV)
+
+// --------------------------------------------------------------- Helpers ----
+TZ = "America/New_York"
+lineStyle = styleIn == "Sólida" ? line.style_solid : styleIn == "Discontinua" ? line.style_dashed : line.style_dotted
+binSize   = rowTicks * syminfo.mintick
+
+// Velas internas (1m). Si el gráfico ya es de 1m o menos, se usan las del gráfico.
+ltfStr = timeframe.in_seconds(ltfIn) < timeframe.in_seconds() ? ltfIn : timeframe.period
+[hA, lA, vA, tA] = request.security_lower_tf(syminfo.tickerid, ltfStr, [high, low, volume, time],
+     ignore_invalid_timeframe = true)
+
+// Ventana de hoy: 9:30 a 9:45 ET
+winStart = timestamp(TZ, year(time, TZ), month(time, TZ), dayofmonth(time, TZ), startHour, startMin)
+winEnd   = winStart + durMin * 60 * 1000
+overlap  = time < winEnd and time_close > winStart
+
+// ----------------------------------------------------------------- State ----
+var map<int, float> prof = map.new<int, float>()
+var int   curWin  = na
+var int   curEnd  = na
+var float poc     = na
+var line  pocLine = na
+var label pocLbl  = na
+var array<line>  allLines  = array.new<line>()
+var array<label> allLabels = array.new<label>()
+
+// Reparte el volumen de una vela en partes iguales entre los niveles que tocó
+addVol(float h, float l, float v) =>
+    if not na(h) and not na(l) and v > 0
+        lo  = int(math.floor(l / binSize))
+        hi  = int(math.floor(h / binSize))
+        per = v / (hi - lo + 1)
+        for k = lo to hi
+            prof.put(k, nz(prof.get(k)) + per)
+
+// --------------------------------------------------------------- Logic ------
+if overlap
+    isNewWin = curWin != winStart
+    if isNewWin
+        prof.clear()
+        curWin := winStart
+        curEnd := timestamp(TZ, year(time, TZ), month(time, TZ), dayofmonth(time, TZ), endHour, endMinute)
+        if curEnd <= winEnd
+            curEnd := winEnd
+
+    // Sumar volumen de las velas internas que caen dentro de la ventana
+    nSub = na(vA) ? 0 : vA.size()
+    if nSub > 0
+        for i = 0 to nSub - 1
+            t = tA.get(i)
+            if t >= winStart and t < winEnd
+                addVol(hA.get(i), lA.get(i), vA.get(i))
+    else if time >= winStart and time < winEnd
+        addVol(high, low, volume)
+
+    // Buscar el nivel con más volumen (empate: el más cerca del centro del rango)
+    keys = prof.keys()
+    if keys.size() > 0
+        center = (keys.min() + keys.max()) / 2.0
+        best   = int(na)
+        maxV   = 0.0
+        for k in keys
+            v = prof.get(k)
+            if na(best) or v > maxV or (v == maxV and math.abs(k - center) < math.abs(best - center))
+                best := k
+                maxV := v
+        poc := math.round_to_mintick((best + 0.5) * binSize)
+
+        txt = "POC 15m " + str.tostring(poc, format.mintick)
+        if isNewWin or na(pocLine)
+            pocLine := line.new(curWin, poc, curEnd, poc, xloc.bar_time, color = colPOC, style = lineStyle, width = pocWidth)
+            allLines.push(pocLine)
+            if showLabels
+                pocLbl := label.new(curEnd, poc, txt, xloc.bar_time, color = color(na),
+                     style = label.style_label_left, textcolor = colPOC, size = size.small)
+                allLabels.push(pocLbl)
+            while allLines.size() > maxDays
+                allLines.shift().delete()
+            while allLabels.size() > maxDays
+                allLabels.shift().delete()
+        else
+            pocLine.set_y1(poc), pocLine.set_y2(poc)
+            if not na(pocLbl)
+                pocLbl.set_y(poc), pocLbl.set_text(txt)
+
+// ------------------------------------------------- Data window / Alertas ----
+plot(poc, "POC 15m NY", colPOC, display = display.data_window)
+
+afterWin = not na(curWin) and time >= curWin + durMin * 60 * 1000 and time <= curEnd
+touch    = ta.cross(close, poc) or (low <= poc and high >= poc)
+alertcondition(afterWin and touch, "Precio toca el POC 15m", "El precio volvió al POC de los primeros 15 min de NY")
+
+if barstate.islast and timeframe.in_seconds() >= 86400
+    var label warn = label.new(bar_index, high, "POC 15m: usa una temporalidad intradía",
+         color = color.orange, textcolor = color.white, style = label.style_label_down)
