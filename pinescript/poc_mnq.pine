@@ -5,8 +5,8 @@
 //    el POC: el precio donde se negoció más volumen.
 //  - Siempre visible: muestra el POC de la sesión actual (o de la última
 //    sesión si la de hoy todavía no empezó) y el POC de la sesión anterior.
-//  - Por defecto se dibuja A LA DERECHA de la última vela, sin tapar las
-//    velas, con el precio también marcado en la escala.
+//  - La línea va desde el inicio de la sesión y pasa la última vela; la
+//    etiqueta "POC" queda a la derecha, sin tapar las velas.
 //  - Usar en gráficos de 1m a 5m para más precisión.
 // ============================================================================
 indicator("MNQ Point of Control (POC)", shorttitle = "POC", overlay = true,
@@ -21,11 +21,10 @@ rowTicks   = input.int(4, "Tamaño de fila (ticks)", minval = 1, maxval = 400, g
      tooltip = "MNQ: 1 tick = 0.25 puntos. 4 ticks = 1 punto. Filas más grandes = POC más estable.")
 
 grpD = "Dibujo"
-drawMode   = input.string("A la derecha de las velas", "Dónde dibujar el POC",
-     options = ["A la derecha de las velas", "Sobre las velas (histórico)"], group = grpD)
-rightGap   = input.int(3, "Separación desde la última vela (barras)", minval = 0, maxval = 100, group = grpD)
-rightLen   = input.int(15, "Largo de la línea a la derecha (barras)", minval = 1, maxval = 200, group = grpD)
-showPrev   = input.bool(true, "Mostrar también el POC de la sesión anterior", group = grpD)
+drawMode   = input.string("Sesión actual", "Qué dibujar",
+     options = ["Sesión actual", "Histórico (POC de cada sesión)"], group = grpD)
+rightGap   = input.int(5, "Separación de la etiqueta desde la última vela (barras)", minval = 1, maxval = 100, group = grpD)
+showPrev   = input.bool(false, "Mostrar también el POC de la sesión anterior", group = grpD)
 showScale  = input.bool(true, "Marcar el precio del POC en la escala", group = grpD)
 maxDays    = input.int(5, "Sesiones a mostrar (modo histórico)", minval = 1, maxval = 50, group = grpD)
 
@@ -37,7 +36,7 @@ showLabels = input.bool(true, "Mostrar etiquetas con precio", group = grpV)
 
 // --------------------------------------------------------------- Sesión -----
 TZ      = "America/New_York"
-isRight = drawMode == "A la derecha de las velas"
+isRight = drawMode == "Sesión actual"
 isFull  = periodIn == "Día completo (6 PM - 5 PM)"
 sess    = periodIn == "Sesión NY (9:30 AM - 4 PM)" ? "0930-1600" : customSess
 rowSize = rowTicks * syminfo.mintick
@@ -56,6 +55,8 @@ var int   pocKey  = na
 var float poc     = na    // POC de la sesión actual / última sesión
 var float prevPoc = na    // POC de la sesión anterior a esa
 var int   startT  = na
+var int   startBar     = na   // primera vela de la sesión actual / última sesión
+var int   prevStartBar = na   // primera vela de la sesión anterior
 
 // Modo histórico: una línea por sesión, de inicio a fin de la sesión
 var array<line>  histLines  = array.new<line>()
@@ -75,12 +76,14 @@ if sessEnd and not isRight and not na(poc)
 // ------------------------------------------------------- Nueva sesión ------
 if sessStart
     if not na(poc)
-        prevPoc := poc
+        prevPoc      := poc
+        prevStartBar := startBar
     vp.clear()
     maxVol := 0.0
     pocKey := na
     poc    := na
     startT := time
+    startBar := bar_index
 
 // ------------------------------- Sumar el volumen de la vela al perfil -----
 // Solo velas cerradas: el volumen se reparte en partes iguales entre las
@@ -103,39 +106,41 @@ if inSess and barstate.isconfirmed and not na(volume) and volume > 0
 curPoc  = na(poc) ? prevPoc : poc
 showOld = showPrev and not na(poc) and not na(prevPoc)
 
-// ------------------------------------- Modo: a la derecha de las velas -----
-var line  curL  = na
-var line  prevL = na
-var label curLb = na
+// ------------------------------------------------ Modo: sesión actual -----
+// La línea cruza las velas desde el inicio de la sesión; la etiqueta "POC"
+// queda a la derecha de la última vela para no tapar nada.
+curStart = na(poc) ? prevStartBar : startBar
+
+var line  curL   = na
+var line  prevL  = na
+var label curLb  = na
 var label prevLb = na
 
+drawPoc(line ln, label lb, int x1, float price, color col, string txt, line.style_enum st) =>
+    x2 = bar_index + rightGap
+    line  l = ln
+    label t = lb
+    if na(l)
+        l := line.new(x1, price, x2, price, color = col, width = pocWidth, style = st)
+    else
+        l.set_xy1(x1, price), l.set_xy2(x2, price)
+    if showLabels
+        if na(t)
+            t := label.new(x2, price, txt, color = color(na), textcolor = col,
+                 style = label.style_label_left, size = size.small)
+        else
+            t.set_xy(x2, price)
+    [l, t]
+
 if isRight and barstate.islast
-    x1 = bar_index + rightGap
-    x2 = x1 + rightLen
-    curTxt = (inSess and not na(poc) ? "POC (en desarrollo) " : "POC ") + str.tostring(curPoc, format.mintick)
-    if not na(curPoc)
-        if na(curL)
-            curL := line.new(x1, curPoc, x2, curPoc, color = colCur, width = pocWidth)
-        else
-            curL.set_xy1(x1, curPoc), curL.set_xy2(x2, curPoc)
-        if showLabels
-            if na(curLb)
-                curLb := label.new(x2, curPoc, curTxt, color = color(na), textcolor = colCur,
-                     style = label.style_label_left, size = size.small)
-            else
-                curLb.set_xy(x2, curPoc), curLb.set_text(curTxt)
-    if showOld
-        prevTxt = "POC anterior " + str.tostring(prevPoc, format.mintick)
-        if na(prevL)
-            prevL := line.new(x1, prevPoc, x2, prevPoc, color = colPrev, width = pocWidth, style = line.style_dashed)
-        else
-            prevL.set_xy1(x1, prevPoc), prevL.set_xy2(x2, prevPoc)
-        if showLabels
-            if na(prevLb)
-                prevLb := label.new(x2, prevPoc, prevTxt, color = color(na), textcolor = colPrev,
-                     style = label.style_label_left, size = size.small)
-            else
-                prevLb.set_xy(x2, prevPoc), prevLb.set_text(prevTxt)
+    if not na(curPoc) and not na(curStart)
+        [l1, t1] = drawPoc(curL, curLb, curStart, curPoc, colCur, "POC", line.style_solid)
+        curL  := l1
+        curLb := t1
+    if showOld and not na(prevStartBar)
+        [l2, t2] = drawPoc(prevL, prevLb, prevStartBar, prevPoc, colPrev, "POC anterior", line.style_dashed)
+        prevL  := l2
+        prevLb := t2
 
 // ---------------------------------------- Modo histórico: POC en vivo ------
 plot(not isRight ? poc : na, "POC", colCur, 2, plot.style_steplinebr)
