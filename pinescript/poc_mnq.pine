@@ -3,10 +3,10 @@
 //  Point of Control (POC) - MNQ / NQ
 //  - Arma un perfil de volumen por sesión con las velas del gráfico y marca
 //    el POC: el precio donde se negoció más volumen.
-//  - POC en desarrollo: se actualiza vela a vela durante la sesión.
-//  - POC de sesiones anteriores: queda dibujado y se extiende hacia la
-//    derecha hasta que el precio lo toca (POC virgen) o hasta el final de
-//    la siguiente sesión.
+//  - Siempre visible: muestra el POC de la sesión actual (o de la última
+//    sesión si la de hoy todavía no empezó) y el POC de la sesión anterior.
+//  - Por defecto se dibuja A LA DERECHA de la última vela, sin tapar las
+//    velas, con el precio también marcado en la escala.
 //  - Usar en gráficos de 1m a 5m para más precisión.
 // ============================================================================
 indicator("MNQ Point of Control (POC)", shorttitle = "POC", overlay = true,
@@ -20,20 +20,24 @@ customSess = input.session("0930-1600", "Sesión personalizada (hora NY)", group
 rowTicks   = input.int(4, "Tamaño de fila (ticks)", minval = 1, maxval = 400, group = grpS,
      tooltip = "MNQ: 1 tick = 0.25 puntos. 4 ticks = 1 punto. Filas más grandes = POC más estable.")
 
+grpD = "Dibujo"
+drawMode   = input.string("A la derecha de las velas", "Dónde dibujar el POC",
+     options = ["A la derecha de las velas", "Sobre las velas (histórico)"], group = grpD)
+rightGap   = input.int(3, "Separación desde la última vela (barras)", minval = 0, maxval = 100, group = grpD)
+rightLen   = input.int(15, "Largo de la línea a la derecha (barras)", minval = 1, maxval = 200, group = grpD)
+showPrev   = input.bool(true, "Mostrar también el POC de la sesión anterior", group = grpD)
+showScale  = input.bool(true, "Marcar el precio del POC en la escala", group = grpD)
+maxDays    = input.int(5, "Sesiones a mostrar (modo histórico)", minval = 1, maxval = 50, group = grpD)
+
 grpV = "Estilo"
-showDev    = input.bool(true, "Mostrar POC en desarrollo", group = grpV)
-colDev     = input.color(color.new(color.yellow, 0), "Color POC en desarrollo", group = grpV)
-showPrev   = input.bool(true, "Mostrar POC de sesiones anteriores", group = grpV)
-extMode    = input.string("Hasta que el precio lo toque", "Extender POC anterior",
-     options = ["Hasta que el precio lo toque", "Hasta el final de la siguiente sesión"], group = grpV)
-colPoc     = input.color(color.new(color.orange, 0), "Color POC", group = grpV)
-colTouched = input.color(color.new(color.gray, 40), "Color POC ya tocado", group = grpV)
+colCur     = input.color(color.new(color.yellow, 0), "Color POC actual", group = grpV)
+colPrev    = input.color(color.new(color.orange, 0), "Color POC anterior", group = grpV)
 pocWidth   = input.int(2, "Grosor de línea", minval = 1, maxval = 5, group = grpV)
 showLabels = input.bool(true, "Mostrar etiquetas con precio", group = grpV)
-maxDays    = input.int(5, "Sesiones a mostrar", minval = 1, maxval = 50, group = grpV)
 
 // --------------------------------------------------------------- Sesión -----
 TZ      = "America/New_York"
+isRight = drawMode == "A la derecha de las velas"
 isFull  = periodIn == "Día completo (6 PM - 5 PM)"
 sess    = periodIn == "Sesión NY (9:30 AM - 4 PM)" ? "0930-1600" : customSess
 rowSize = rowTicks * syminfo.mintick
@@ -42,65 +46,43 @@ dayT   = time("D")
 newDay = dayT != dayT[1]                      // en futuros el día empieza a las 6 PM ET
 inSess = isFull or not na(time(timeframe.period, sess, TZ))
 
+sessStart = isFull ? newDay : (inSess and not inSess[1])
+sessEnd   = isFull ? newDay : (not inSess and inSess[1])
+
 // ----------------------------------------------------------------- State ----
 var map<int, float> vp = map.new<int, float>()   // volumen por fila de precio
-var float maxVol = 0.0
-var int   pocKey = na
-var float poc    = na
-var int   startT = na
+var float maxVol  = 0.0
+var int   pocKey  = na
+var float poc     = na    // POC de la sesión actual / última sesión
+var float prevPoc = na    // POC de la sesión anterior a esa
+var int   startT  = na
 
-type PocLine
-    line  ln
-    label lb
-    float price
-    bool  active
-    int   createdBar
+// Modo histórico: una línea por sesión, de inicio a fin de la sesión
+var array<line>  histLines  = array.new<line>()
+var array<label> histLabels = array.new<label>()
 
-var array<PocLine> pocs = array.new<PocLine>()
+// --------------------------------------------- Cerrar sesión (histórico) ---
+if sessEnd and not isRight and not na(poc)
+    histLines.push(line.new(startT, poc, time, poc, xloc.bar_time, color = colPrev, width = pocWidth))
+    if showLabels
+        histLabels.push(label.new(time, poc, "POC " + str.tostring(poc, format.mintick), xloc.bar_time,
+             color = color(na), textcolor = colPrev, style = label.style_label_left, size = size.small))
+    while histLines.size() > maxDays
+        histLines.shift().delete()
+    while histLabels.size() > maxDays
+        histLabels.shift().delete()
 
-sessStart = isFull ? newDay : (inSess and not inSess[1])
-sessEnd   = isFull ? (newDay and not na(poc)) : (not inSess and inSess[1])
-
-// ------------------------------------------- 1) Cerrar sesión anterior -----
-if sessEnd and not na(poc) and showPrev
-    ln = line.new(startT, poc, time, poc, xloc.bar_time, color = colPoc, width = pocWidth)
-    lb = showLabels ? label.new(time, poc, "POC " + str.tostring(poc, format.mintick), xloc.bar_time,
-         color = color(na), textcolor = colPoc, style = label.style_label_left, size = size.small) : na
-    pocs.push(PocLine.new(ln, lb, poc, true, bar_index))
-    while pocs.size() > maxDays
-        old = pocs.shift()
-        old.ln.delete()
-        old.lb.delete()
-
-// ---------------------------------------- 2) Extender POC anteriores -------
-touchedPoc = false
-if pocs.size() > 0
-    for p in pocs
-        if p.active and p.createdBar != bar_index
-            touched = high >= p.price and low <= p.price
-            stop = extMode == "Hasta que el precio lo toque" ? touched : sessEnd
-            if touched
-                touchedPoc := true
-            if stop
-                p.active := false
-                p.ln.set_x2(time)
-                p.lb.set_x(time)
-                if extMode == "Hasta que el precio lo toque"
-                    p.ln.set_color(colTouched)
-                    p.lb.set_textcolor(colTouched)
-            else
-                p.ln.set_x2(time_close)
-                p.lb.set_x(time_close)
-
-// ------------------------------------------------ 3) Nueva sesión ----------
+// ------------------------------------------------------- Nueva sesión ------
 if sessStart
+    if not na(poc)
+        prevPoc := poc
     vp.clear()
     maxVol := 0.0
     pocKey := na
     poc    := na
     startT := time
 
-// ------------------------------- 4) Sumar el volumen de la vela al perfil --
+// ------------------------------- Sumar el volumen de la vela al perfil -----
 // Solo velas cerradas: el volumen se reparte en partes iguales entre las
 // filas de precio que tocó la vela.
 if inSess and barstate.isconfirmed and not na(volume) and volume > 0
@@ -117,11 +99,56 @@ if inSess and barstate.isconfirmed and not na(volume) and volume > 0
                 pocKey := k
         poc := math.round_to_mintick(pocKey * rowSize + rowSize / 2)
 
-// --------------------------------------------------------------- Dibujo -----
-plot(showDev and inSess ? poc : na, "POC en desarrollo", colDev, 2, plot.style_steplinebr)
+// Si la sesión de hoy todavía no tiene POC, se sigue mostrando el último
+curPoc  = na(poc) ? prevPoc : poc
+showOld = showPrev and not na(poc) and not na(prevPoc)
+
+// ------------------------------------- Modo: a la derecha de las velas -----
+var line  curL  = na
+var line  prevL = na
+var label curLb = na
+var label prevLb = na
+
+if isRight and barstate.islast
+    x1 = bar_index + rightGap
+    x2 = x1 + rightLen
+    curTxt = (inSess and not na(poc) ? "POC (en desarrollo) " : "POC ") + str.tostring(curPoc, format.mintick)
+    if not na(curPoc)
+        if na(curL)
+            curL := line.new(x1, curPoc, x2, curPoc, color = colCur, width = pocWidth)
+        else
+            curL.set_xy1(x1, curPoc), curL.set_xy2(x2, curPoc)
+        if showLabels
+            if na(curLb)
+                curLb := label.new(x2, curPoc, curTxt, color = color(na), textcolor = colCur,
+                     style = label.style_label_left, size = size.small)
+            else
+                curLb.set_xy(x2, curPoc), curLb.set_text(curTxt)
+    if showOld
+        prevTxt = "POC anterior " + str.tostring(prevPoc, format.mintick)
+        if na(prevL)
+            prevL := line.new(x1, prevPoc, x2, prevPoc, color = colPrev, width = pocWidth, style = line.style_dashed)
+        else
+            prevL.set_xy1(x1, prevPoc), prevL.set_xy2(x2, prevPoc)
+        if showLabels
+            if na(prevLb)
+                prevLb := label.new(x2, prevPoc, prevTxt, color = color(na), textcolor = colPrev,
+                     style = label.style_label_left, size = size.small)
+            else
+                prevLb.set_xy(x2, prevPoc), prevLb.set_text(prevTxt)
+
+// ---------------------------------------- Modo histórico: POC en vivo ------
+plot(not isRight ? poc : na, "POC", colCur, 2, plot.style_steplinebr)
+
+// Precio del POC en la escala de precios (no dibuja nada sobre las velas)
+plot(showScale ? curPoc : na, "POC actual (escala)", colCur, display = display.price_scale + display.data_window)
+plot(showScale and showOld ? prevPoc : na, "POC anterior (escala)", colPrev, display = display.price_scale + display.data_window)
 
 // --------------------------------------------------------------- Alertas ----
-alertcondition(touchedPoc, "Precio toca POC anterior", "El precio tocó un POC de una sesión anterior")
+touchCur  = not na(curPoc) and high >= curPoc and low <= curPoc
+touchPrev = showOld and high >= prevPoc and low <= prevPoc
+alertcondition(touchCur,  "Precio toca el POC",          "El precio tocó el POC actual")
+alertcondition(touchPrev, "Precio toca el POC anterior", "El precio tocó el POC de la sesión anterior")
 
 if barstate.islast
     if na(volume)
